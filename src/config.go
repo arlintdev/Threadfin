@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -60,12 +61,19 @@ func Init() (err error) {
 	System.ServerProtocol.M3U = "http"
 	System.ServerProtocol.WEB = "http"
 	System.ServerProtocol.XML = "http"
-	System.PlexChannelLimit = 480
-	System.UnfilteredChannelLimit = 480
+	// Past these counts Threadfin stops auto-activating channels and
+	// expects a filter; with none set the lineup comes out empty, which
+	// Plex reports as a tuner failure. Overridable for large playlists.
+	System.PlexChannelLimit = envInt("THREADFIN_PLEX_CHANNEL_LIMIT", 480)
+	System.UnfilteredChannelLimit = envInt("THREADFIN_UNFILTERED_CHANNEL_LIMIT", 480)
 	System.Compatibility = "0.1.0"
 
 	// FFmpeg Default Einstellungen
-	System.FFmpeg.DefaultOptions = "-hide_banner -loglevel error -analyzeduration 1000000 -probesize 1000000 -i [URL] -map 0:v -map 0:a:0 -c:v copy -c:a aac -b:a 192k -ac 2 -c:s copy -f mpegts -fflags +genpts -movflags +faststart -copyts pipe:1"
+	// -copyts and -c:s copy produced a zero-byte stream on several HLS
+	// sources; -movflags is an MP4 flag with no meaning for mpegts. The
+	// trailing ? on each map keeps channels that lack a video or audio
+	// track playable instead of failing to start.
+	System.FFmpeg.DefaultOptions = "-hide_banner -loglevel error -analyzeduration 1000000 -probesize 1000000 -i [URL] -map 0:v? -map 0:a:0? -c:v copy -c:a aac -b:a 192k -ac 2 -f mpegts -fflags +genpts pipe:1"
 	System.VLC.DefaultOptions = "-I dummy [URL] --sout #std{mux=ts,access=file,dst=-}"
 
 	// Default Logeinträge, wird später von denen aus der settings.json überschrieben. Muss gemacht werden, damit die ersten Einträge auch im Log (webUI aangezeigt werden)
@@ -279,4 +287,15 @@ func StartSystem(updateProviderFiles bool) (err error) {
 	buildXEPG(true)
 
 	return
+}
+
+// envInt reads a positive integer from the environment, falling back to def
+// when the variable is unset or not a usable number.
+func envInt(key string, def int) int {
+	if raw := os.Getenv(key); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
 }

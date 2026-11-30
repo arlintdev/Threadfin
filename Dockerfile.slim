@@ -1,0 +1,76 @@
+# Slim Threadfin image.
+#
+# The stock Dockerfile builds on ubuntu:24.04 and installs full VLC (which
+# pulls in X11 and Qt), Ubuntu's ffmpeg, AND jellyfin-ffmpeg7 — two complete
+# ffmpeg builds plus a desktop media player — for a ~1.15 GB image wrapping a
+# 30 MB static binary.
+#
+# This one keeps only what a Threadfin install actually uses: the binary, one
+# ffmpeg, CA certificates and timezone data.
+#
+# Dropped on purpose:
+#   * VLC            - the "vlc" buffer option will not work; use ffmpeg.
+#   * jellyfin-ffmpeg7 - a second ffmpeg, only useful for hardware transcode.
+#                      Threadfin copies video and re-encodes audio to AAC, so
+#                      the stock ffmpeg is enough.
+#
+# Not Alpine: its ffmpeg segfaults on the ARD/BR HLS master playlists (they
+# carry a subtitle rendition it mishandles), where Debian's streams them for
+# as long as you let it run. The base is slim, the ffmpeg is the working one.
+#
+# Build:  docker build -f Dockerfile.slim -t threadfin:slim .
+
+FROM golang:1.23-bookworm AS builder
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+# CGO off gives a static binary, so the runtime stage needs no libc match.
+RUN CGO_ENABLED=0 go build -mod=mod -ldflags="-s -w" -trimpath -o threadfin threadfin.go
+
+# -----------------------------------------------------------------------------
+FROM debian:bookworm-slim
+
+ARG BUILD_DATE
+ARG VCS_REF
+ARG THREADFIN_VERSION
+
+LABEL org.label-schema.build-date="${BUILD_DATE}" \
+      org.label-schema.name="Threadfin" \
+      org.label-schema.description="Threadfin, slim image" \
+      org.label-schema.vcs-ref="${VCS_REF}" \
+      org.label-schema.vcs-url="https://github.com/arlintdev/Threadfin" \
+      org.label-schema.version="${THREADFIN_VERSION}" \
+      org.label-schema.schema-version="1.0"
+
+ENV THREADFIN_BIN=/home/threadfin/bin \
+    THREADFIN_CONF=/home/threadfin/conf \
+    THREADFIN_HOME=/home/threadfin \
+    THREADFIN_TEMP=/tmp/threadfin \
+    THREADFIN_CACHE=/home/threadfin/cache \
+    THREADFIN_DEBUG=0 \
+    THREADFIN_PORT=34400 \
+    THREADFIN_BIND_IP_ADDRESS=0.0.0.0 \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/threadfin/bin
+
+WORKDIR $THREADFIN_HOME
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates ffmpeg tzdata && \
+    apt-get clean && rm -rf /var/lib/apt/lists/* && \
+    mkdir -p $THREADFIN_BIN $THREADFIN_CONF $THREADFIN_TEMP $THREADFIN_CACHE && \
+    chmod a+rwX $THREADFIN_CONF $THREADFIN_TEMP
+
+COPY --from=builder /app/threadfin $THREADFIN_BIN/
+RUN chmod +rx $THREADFIN_BIN/threadfin
+
+VOLUME $THREADFIN_CONF
+VOLUME $THREADFIN_TEMP
+
+EXPOSE $THREADFIN_PORT
+
+ENTRYPOINT ["sh", "-c", "${THREADFIN_BIN}/threadfin -port=${THREADFIN_PORT} -bind=${THREADFIN_BIND_IP_ADDRESS} -config=${THREADFIN_CONF} -debug=${THREADFIN_DEBUG}"]

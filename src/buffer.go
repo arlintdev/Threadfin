@@ -396,7 +396,10 @@ func bufferingStream(playlistID string, streamingURL string, backupStream1 *Back
 
 						var clients = c.(ClientConnection)
 
-						if clients.Error != nil || (timeOut > 200 && (playlist.Streams[streamID].BackupChannel1 == nil && playlist.Streams[streamID].BackupChannel2 == nil && playlist.Streams[streamID].BackupChannel3 == nil)) {
+						// timeOut counts 100ms ticks, so 200 is 20s. Same budget as the
+						// ffmpeg-side timeout, and the reason a slow first segment
+						// was dropped here with nothing written to the log.
+						if clients.Error != nil || (timeOut > envInt("THREADFIN_FIRST_SEGMENT_TIMEOUT", 20)*10 && (playlist.Streams[streamID].BackupChannel1 == nil && playlist.Streams[streamID].BackupChannel2 == nil && playlist.Streams[streamID].BackupChannel3 == nil)) {
 							killClientConnection(streamID, stream.PlaylistID, false)
 							return
 						}
@@ -1289,7 +1292,9 @@ func thirdPartyBuffer(streamID int, playlistID string, useBackup bool, backupNum
 
 			select {
 			case timeout := <-t:
-				if timeout >= 20 && tmpSegment == 1 {
+				// High-bitrate HLS sources can take 17-19s to deliver a first
+				// segment, so a fixed 20s put them in a race they often lost.
+				if timeout >= envInt("THREADFIN_FIRST_SEGMENT_TIMEOUT", 20) && tmpSegment == 1 {
 					cmd.Process.Kill()
 					err = errors.New("Timeout")
 					ShowError(err, 4006)
